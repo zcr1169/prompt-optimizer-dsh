@@ -1,0 +1,4 @@
+- insert:
+    - id: prompt-optimizer-dsh
+      name: '@local/prompt-optimizer-dsh'
+      config: {}
