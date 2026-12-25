@@ -1,7 +1,18 @@
 // 离线回归测试：不联网、不加载 DSH 运行时，用 mock LLM 覆盖核心逻辑与失败回退。
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { apply } from '../index.js'
+import {
+  FEEDBACK_WINDOW_MS,
+  LearningStore,
+  MAX_PREFERENCE_ENTRIES,
+  appendPreferencesToPrompt,
+  defaultLearningFile,
+  isOptimizerFeedback,
+} from '../lib/learning.js'
 import {
   MAX_TOGGLE_SESSIONS,
   STATE_ROUTE_PATH,
@@ -709,6 +720,254 @@ await check('内置优化指令：要求逐字保留原文脏话与情绪宣泄�
   assert.deepEqual(numbers, numbers.map((_, index) => index + 1), '要求编号应从 1 连续递增')
   assert.equal(normalizeConfig({}).systemPrompt, DEFAULT_SYSTEM_PROMPT, '默认使用内置指令')
   assert.equal(normalizeConfig({ systemPrompt: '自定义指令' }).systemPrompt, '自定义指令', '自定义 systemPrompt 完整替换内置指令')
+})
+
+await check('学习：反馈识别只认针对优化/改写行为的明确纠正', () => {
+  const positives = [
+    '优化提示词时不要删除我话里的脏话，我就是要骂这个模型。',
+    '以后优化的时候保留我的语气，别扩写',
+    '下次优化时短一点，别扩写',
+    '别改我的原话',
+    '保留我的语气',
+    '不要删我的脏话',
+    '你每次优化都把我骂人的话删了',
+    '你优化时别把我原话改客气了',
+    '优化稿太长了，短一点',
+    '这个插件每次改写都要把脏话删掉',
+  ]
+  for (const text of positives) assert.equal(isOptimizerFeedback(text), true, `应识别为反馈：${text}`)
+  const negatives = [
+    '帮我改写这段话，保留原来的语气',
+    '帮我优化这段代码，别删任何注释',
+    '以后每次写报告都要保留数据来源',
+    '请优化这段文字，语气更正式一点',
+    '以后优化项目时记得保留数据',
+    '下次优化时我请你喝奶茶',
+    '我在优化简历，别改我的措辞',
+    '你能帮我优化一下这个函数吗',
+    '你这个傻瓜，我骂的就是你',
+    '下次我把整理好的原文发你，保留原来的格式',
+    '优化提示词是什么？',
+    '帮我写一段话，语气强一点',
+    '今天天气不错，去吃饭吧',
+    '把这段代码改成箭头函数',
+    '以后代码提交前记得跑测试',
+  ]
+  for (const text of negatives) assert.equal(isOptimizerFeedback(text), false, `不应识别为反馈：${text}`)
+  assert.equal(isOptimizerFeedback(''), false)
+  assert.equal(isOptimizerFeedback(null), false)
+  assert.equal(isOptimizerFeedback(123), false)
+  assert.equal(isOptimizerFeedback('以后优化的时候别改我原话\n```js\nconst a = 1\n```'), false, '代码块不当作反馈')
+  assert.equal(isOptimizerFeedback('以后优化的时候别改我原话，'.repeat(30)), false, '超长文本不当作反馈')
+})
+
+await check('学习存储：仅在最近成功优化后记录、去重、上限淘汰、跨重建持久化', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'po-learning-test-'))
+  try {
+    assert.equal(defaultLearningFile({ DSH_HOME: dir }), path.resolve(dir, 'prompt-optimizer', 'learning.json'))
+    assert.equal(defaultLearningFile({}, () => dir), path.resolve(dir, '.dsh', 'prompt-optimizer', 'learning.json'))
+    const file = path.join(dir, 'nested', 'learning.json')
+    let clock = 1_000_000
+    const store = new LearningStore({ filePath: file, now: () => clock })
+    const feedback = '以后优化的时候保留我的语气，别扩写'
+    assert.deepEqual(store.preferences(), [])
+    assert.equal(store.observeUserMessage('s1', feedback), false, '没有成功优化记录时不学习')
+    store.noteOptimized('s1')
+    assert.equal(store.observeUserMessage('s1', '帮我改写这段话，保留原来的语气'), false, '普通任务句不当反馈')
+    assert.equal(store.observeUserMessage('s2', feedback), false, '其他会话未优化过时不学习')
+    assert.equal(store.observeUserMessage('s1', feedback), true)
+    assert.deepEqual(store.preferences(), [feedback])
+    assert.equal(store.observeUserMessage('s1', feedback), false, '重复反馈不重复记录')
+    clock += FEEDBACK_WINDOW_MS + 1
+    assert.equal(store.observeUserMessage('s1', '别删我的脏话'), false, '超过 24h 窗口不再学习')
+    store.noteOptimized('s1')
+    assert.equal(store.observeUserMessage('s1', '别删我的脏话'), true)
+    for (let i = 0; i < MAX_PREFERENCE_ENTRIES; i += 1) {
+      store.noteOptimized('s1')
+      assert.equal(store.observeUserMessage('s1', `以后优化的时候保留我的第${i}种说法`), true)
+    }
+    assert.equal(store.preferences().length, MAX_PREFERENCE_ENTRIES)
+    assert.equal(store.preferences().at(-1), `以后优化的时候保留我的第${MAX_PREFERENCE_ENTRIES - 1}种说法`)
+    assert.ok(!store.preferences().includes(feedback), '最早的偏好被淘汰')
+    assert.ok(!store.preferences().includes('别删我的脏话'), '超上限时旧偏好被淘汰')
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.deepEqual(Object.keys(parsed).sort(), ['preferences', 'version'])
+    assert.equal(parsed.version, 1)
+    assert.equal(parsed.preferences.length, MAX_PREFERENCE_ENTRIES)
+    assert.equal(parsed.preferences.at(-1).text, `以后优化的时候保留我的第${MAX_PREFERENCE_ENTRIES - 1}种说法`)
+    assert.equal(typeof parsed.preferences[0].createdAt, 'string')
+    const reloaded = new LearningStore({ filePath: file })
+    assert.deepEqual(reloaded.preferences(), store.preferences())
+    assert.equal(reloaded.hasRecentOptimization('s1'), false, '最近优化时间是内存态，重建后清空')
+
+    const small = new LearningStore({ filePath: path.join(dir, 'sessions.json'), maxSessions: 2 })
+    small.noteOptimized('a')
+    small.noteOptimized('b')
+    small.noteOptimized('c')
+    assert.equal(small.hasRecentOptimization('a'), false)
+    assert.equal(small.hasRecentOptimization('b'), true)
+    assert.equal(small.hasRecentOptimization('c'), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('学习存储：损坏文件容错、写入失败不抛错、内存偏好仍可生效', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'po-learning-test-'))
+  try {
+    const file = path.join(dir, 'learning.json')
+    fs.writeFileSync(file, '{broken json', 'utf8')
+    const store = new LearningStore({ filePath: file })
+    assert.deepEqual(store.preferences(), [])
+    assert.equal(store.record('保留我的语气'), true)
+    assert.deepEqual(new LearningStore({ filePath: file }).preferences(), ['保留我的语气'])
+
+    const unwritable = path.join(dir, 'as-directory')
+    fs.mkdirSync(unwritable)
+    const blocked = new LearningStore({ filePath: unwritable })
+    assert.deepEqual(blocked.preferences(), [])
+    assert.equal(blocked.record('别删我的脏话'), true)
+    assert.deepEqual(blocked.preferences(), ['别删我的脏话'], '落盘失败时内存偏好仍保留')
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), [], '失败后清理临时文件')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('学习：偏好为空不改指令，非空时追加用户偏好段落', () => {
+  assert.equal(appendPreferencesToPrompt('BASE', []), 'BASE')
+  assert.equal(appendPreferencesToPrompt('BASE', undefined), 'BASE')
+  assert.equal(appendPreferencesToPrompt('BASE', ['', '   ']), 'BASE')
+  const output = appendPreferencesToPrompt('BASE', ['优化提示词时不要删除我话里的脏话', { text: '保留我的语气' }])
+  assert.ok(output.startsWith('BASE\n\n## 用户明确提出的长期改写偏好（从用户过去的纠正中自动沉淀）'))
+  assert.ok(output.includes('- 优化提示词时不要删除我话里的脏话'))
+  assert.ok(output.includes('- 保留我的语气'))
+  assert.ok(output.includes('以用户的偏好为准'))
+})
+
+await check('配置：learning 默认开启且必须是布尔值', () => {
+  assert.equal(defaultConfig.learning, true)
+  assert.equal(DEFAULT_CONFIG.learning, true)
+  assert.equal(normalizeConfig({ learning: false }).learning, false)
+  assert.equal(normalizeConfig({ learning: true }).learning, true)
+  assert.throws(() => normalizeConfig({ learning: 'yes' }), /learning/)
+  assert.throws(() => normalizeConfig({ learning: 1 }), /learning/)
+})
+
+await check('Host apply 自学习：自动记录明确纠正、后续优化 system 带偏好、不增加调用', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'po-learning-test-'))
+  const previousHome = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = dir
+    const seenSystems = []
+    const llm = createMockLlm((options) => {
+      seenSystems.push(options.system)
+      const prompt = JSON.parse(options.messages[0].content[0].text).prompt
+      return textChunks(`优化稿：${prompt}`)
+    })
+    const logger = createLogger()
+    let handler
+    const ctx = {
+      llm,
+      logger,
+      on(event, fn) {
+        if (event === 'agent/pre-step') handler = fn
+        return () => {}
+      },
+    }
+    apply(ctx, {})
+    const call = async (text, id) => {
+      const decision = { kind: 'enter', messages: [textMessage(text, id)] }
+      return handler({
+        agent: { session: { id: 'session-learn' } },
+        messages: decision.messages,
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+      }, async () => decision)
+    }
+    const feedback = '以后优化的时候保留我的语气，别扩写'
+    const first = await call('帮我把这段话说得清楚点', 'm-learn-1')
+    assert.equal(first.messages[0].content[0].text, '优化稿：帮我把这段话说得清楚点')
+    assert.equal(seenSystems.length, 1)
+    assert.ok(!seenSystems[0].includes('用户明确提出的长期改写偏好'))
+
+    const second = await call(feedback, 'm-learn-2')
+    assert.equal(second.messages[0].content[0].text, `优化稿：${feedback}`)
+    const file = path.join(dir, 'prompt-optimizer', 'learning.json')
+    assert.equal(fs.existsSync(file), true, '偏好文件应写入临时 DSH_HOME')
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.deepEqual(Object.keys(saved).sort(), ['preferences', 'version'])
+    assert.deepEqual(saved.preferences.map(item => item.text), [feedback], '只保存用户纠正原句，不保存任务原文或优化稿')
+    assert.ok(seenSystems[1].includes('用户明确提出的长期改写偏好'), '纠正句本身的优化已带偏好')
+    assert.ok(seenSystems[1].includes(`- ${feedback}`))
+
+    await call('再帮我写个周报大纲', 'm-learn-3')
+    assert.equal(seenSystems.length, 3, '每条用户消息仍只触发一次优化调用')
+    assert.ok(seenSystems[2].includes('用户明确提出的长期改写偏好'))
+    assert.ok(seenSystems[2].includes(`- ${feedback}`))
+    assert.ok(!seenSystems[2].includes('再帮我写个周报大纲'), '偏好段落只含用户纠正，不含普通任务原文')
+
+    await call('继续刚才的周报', 'm-learn-4')
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).preferences.length, 1, '普通任务不会新增偏好')
+
+    let reloadedHandler
+    apply({ llm, logger, on(event, fn) { if (event === 'agent/pre-step') reloadedHandler = fn; return () => {} } }, {})
+    const decision = { kind: 'enter', messages: [textMessage('重载后的一条新任务', 'm-learn-5')] }
+    await reloadedHandler({
+      agent: { session: { id: 'session-learn-reloaded' } },
+      messages: decision.messages,
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+    }, async () => decision)
+    assert.equal(seenSystems.length, 5)
+    assert.ok(seenSystems[4].includes(`- ${feedback}`), '重新 apply 后从文件加载偏好并注入')
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('Host apply 自学习：learning=false 时不学习、不注入已有偏好，优化照常', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'po-learning-test-'))
+  const previousHome = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = dir
+    const file = path.join(dir, 'prompt-optimizer', 'learning.json')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const existing = { version: 1, preferences: [{ text: '保留我的语气', createdAt: new Date().toISOString() }] }
+    fs.writeFileSync(file, JSON.stringify(existing))
+    const seenSystems = []
+    const llm = createMockLlm((options) => {
+      seenSystems.push(options.system)
+      return textChunks('优化后的文本')
+    })
+    let handler
+    apply({ llm, logger: createLogger(), on(event, fn) { if (event === 'agent/pre-step') handler = fn; return () => {} } }, { learning: false })
+    const call = async (text, id) => {
+      const decision = { kind: 'enter', messages: [textMessage(text, id)] }
+      return handler({
+        agent: { session: { id: 'session-no-learn' } },
+        messages: decision.messages,
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+      }, async () => decision)
+    }
+    await call('普通任务', 'm-nolearn-1')
+    await call('以后优化的时候保留我的语气，别扩写', 'm-nolearn-2')
+    await call('再一个普通任务', 'm-nolearn-3')
+    assert.equal(seenSystems.length, 3)
+    for (const system of seenSystems) {
+      assert.ok(!system.includes('用户明确提出的长期改写偏好'))
+      assert.equal(system, DEFAULT_SYSTEM_PROMPT)
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), existing, 'learning=false 不写入新偏好，也不改动已有文件')
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'prompt-optimizer')), ['learning.json'], '没有额外状态文件')
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 console.log(`\n全部 ${passed} 项测试通过`)
