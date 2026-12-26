@@ -108,6 +108,8 @@ node ./test/run-tests.mjs
 
 Client 模块注册在 `conversation.input.right`（条目 id `prompt-optimizer-toggle`，order 0，active；位于输入框工具行、发送按钮旁的模型选择器左侧），已由运行页面的 Client Slots 注册表确认，原先在 `conversation.composer.dock` 的胶囊条目已移除。真实桌面界面中开关（圆点与「优化提示词」文字）的视觉呈现与点击切换尚未人工核对；安装或更新后若未看到开关，请刷新一次 DSH 窗口或页面以加载新的 Client 模块。
 
+市场展示截图在仓库根目录 `screenshots.json` 中声明，指向 `assets/screenshot-1.png`（输入框里的绿色实心圆「优化提示词」开关）与 `assets/screenshot-2.png`（插件页「提示词优化器」卡片行），均为真实界面截图，市场夜间构建自动采集。
+
 此外已用隔离的临时 DSH 运行时配合本地 mock 模型做过端到端验证：优化请求先发出，主模型请求收到优化稿；持久化会话日志中 `user/message` 为优化稿，`agent/inbox/spliced` 保留原文；优化结果被截断或为空白时主请求回退原文，任务仍正常完成。真实桌面界面中的呈现效果尚未逐项人工核对。
 
 安装后在任意会话发一条略显粗糙的中文需求，主模型收到的即是优化后的版本。插件日志经 Host 日志通道输出，带 `[prompt-optimizer]` 前缀：成功关键字为 `已优化用户提示词：N 字 → M 字（provider/model）`，回退关键字包括 `优化调用失败，已回退原消息`、`优化结果为空`、`异常偏长`、`没有可用的模型路由`。headless 实测时插件没有向 stderr 输出，具体落盘位置与桌面版查看入口尚未确认。
