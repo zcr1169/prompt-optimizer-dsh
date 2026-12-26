@@ -8,7 +8,9 @@ import { apply } from '../index.js'
 import {
   FEEDBACK_WINDOW_MS,
   LearningStore,
+  MAX_PREFERENCE_CHARS,
   MAX_PREFERENCE_ENTRIES,
+  MAX_INJECTED_PREFERENCES_CHARS,
   appendPreferencesToPrompt,
   defaultLearningFile,
   isOptimizerFeedback,
@@ -851,6 +853,24 @@ await check('学习：偏好为空不改指令，非空时追加用户偏好段�
   assert.ok(output.includes('- 优化提示词时不要删除我话里的脏话'))
   assert.ok(output.includes('- 保留我的语气'))
   assert.ok(output.includes('以用户的偏好为准'))
+})
+
+await check('学习：偏好注入按最新优先限量，避免长期累积撑大指令', () => {
+  const many = Array.from(
+    { length: MAX_PREFERENCE_ENTRIES },
+    (_, index) => `以后优化时保留第${index}类说法，不要改动原文的这部分表达，保持原有措辞和细节，尤其是专有名词、路径、命令、代码示例与关键约束，一律不要替换成更客气的说法，也不要擅自扩写或缩写，${'必须原样保留。'.repeat(16)}`,
+  ).map(text => text.slice(0, MAX_PREFERENCE_CHARS))
+  const output = appendPreferencesToPrompt('BASE', many)
+  const injected = output.slice(output.indexOf('## 用户明确提出的长期改写偏好'))
+  const lines = injected.split('\n').filter(line => line.startsWith('- '))
+  assert.ok(lines.length < many.length, '超出上限时应舍弃较旧的偏好')
+  assert.equal(lines.at(-1), `- ${many.at(-1)}`, '最新一条必须保留')
+  assert.ok(lines.every(line => line.length - 2 <= MAX_PREFERENCE_CHARS), '每条不超过单条上限')
+  const total = lines.reduce((sum, line) => sum + (line.length - 2 + 2), 0)
+  assert.ok(total <= MAX_INJECTED_PREFERENCES_CHARS, `注入总量应不超过 ${MAX_INJECTED_PREFERENCES_CHARS}，实际 ${total}`)
+  // 输出顺序仍为旧→新
+  const indices = lines.map(line => many.indexOf(line.slice(2)))
+  assert.deepEqual(indices, [...indices].sort((a, b) => a - b), '保留的偏好应按旧→新顺序输出')
 })
 
 await check('配置：learning 默认开启且必须是布尔值', () => {

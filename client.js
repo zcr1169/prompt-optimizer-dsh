@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
     const NS = 'prompt-optimizer'
     const STATE_PATH = 'api/prompt-optimizer/state'
     const PLACEHOLDER_ORIGIN = 'http://dsh.internal/'
+    const REQUEST_TIMEOUT_MS = 10000
 
     const DICT = {
       zh: {
@@ -51,17 +52,18 @@ window.__ModuleLoader__.load({
     function injectedTransportBase() {
       const transport = globalThis.__DSH_TRANSPORT__
       const base = transport && transport.streamBaseUrl
-      return typeof base === 'string' && base !== '' ? base : undefined
+      return typeof base === 'string' && /^https?:\/\//iu.test(base) ? base : undefined
     }
 
     /**
      * 取 Host 请求基准：与 dsh-bash-terminal-ts 客户端的既有约定一致，优先页面自身的
-     * document.baseURI（浏览器下是页面 http(s) 地址；Electron 桌面下由 IPC 桥接承载 fetch），
-     * 只有它不可用时才回退到注入的传输基准。
+     * document.baseURI（须是 http(s) 地址，排除 about:blank、file: 等非 HTTP 基准），
+     * 只有它不可用时才回退到注入的传输基准；两者都没有时返回空串，由 routeUrl 走同源相对路径。
      */
     function hostHttpBase() {
-      if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '') {
-        return document.baseURI
+      const docBase = typeof document !== 'undefined' && typeof document.baseURI === 'string' ? document.baseURI : ''
+      if (/^https?:\/\//iu.test(docBase)) {
+        return docBase
       }
       return injectedTransportBase() ?? ''
     }
@@ -69,8 +71,9 @@ window.__ModuleLoader__.load({
     /** 把相对路由 path 拼到 Host 基准目录下。 */
     function routeUrl(path) {
       const base = hostHttpBase()
+      if (base === '') return '/' + path.replace(/^\/+/u, '')
       try {
-        const directory = new URL(base === '' ? PLACEHOLDER_ORIGIN : base, PLACEHOLDER_ORIGIN)
+        const directory = new URL(base, PLACEHOLDER_ORIGIN)
         directory.search = ''
         directory.hash = ''
         if (!directory.pathname.endsWith('/')) directory.pathname += '/'
@@ -108,6 +111,29 @@ window.__ModuleLoader__.load({
         return controller
       }, [])
 
+      /** 带超时的 fetch：超时后中止请求并给出明确错误，外层取消则静默保留原状态。 */
+      const fetchWithTimeout = React.useCallback((url, options, controller) => {
+        let timer = null
+        let timedOut = false
+        const promise = fetch(url, {
+          ...options,
+          ...(controller ? { signal: controller.signal } : {}),
+        }).catch((failure) => {
+          if (timedOut) throw new Error('HTTP timeout')
+          throw failure
+        })
+        if (controller) {
+          timer = setTimeout(() => {
+            timedOut = true
+            controller.abort()
+          }, REQUEST_TIMEOUT_MS)
+        }
+        return {
+          promise,
+          done: () => { if (timer !== null) clearTimeout(timer) },
+        }
+      }, [])
+
       const isCurrent = React.useCallback((controller) => {
         return alive.current && (controller === null || current.current === controller)
       }, [])
@@ -116,13 +142,13 @@ window.__ModuleLoader__.load({
         if (sessionId === '') return
         const controller = begin()
         setBusy(true)
-        fetch(routeUrl(STATE_PATH + '?sessionId=' + encodeURIComponent(sessionId)), {
+        const request = fetchWithTimeout(routeUrl(STATE_PATH + '?sessionId=' + encodeURIComponent(sessionId)), {
           method: 'GET',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { accept: 'application/json' },
-          ...(controller ? { signal: controller.signal } : {}),
-        }).then(async (response) => {
+        }, controller)
+        request.promise.then(async (response) => {
           if (!response.ok) throw new Error('HTTP ' + response.status)
           const data = await response.json().catch(() => null)
           if (!data || data.ok !== true) throw new Error((data && data.error) || 'invalid response')
@@ -143,9 +169,10 @@ window.__ModuleLoader__.load({
           setError((failure && failure.message) || 'request failed')
           setLoaded(false)
         }).finally(() => {
+          request.done()
           if (isCurrent(controller)) setBusy(false)
         })
-      }, [sessionId, begin, isCurrent])
+      }, [sessionId, begin, isCurrent, fetchWithTimeout])
 
       // 切换会话时重置加载/错误状态，再读取新会话的状态；卸载时由上面的 effect 中止请求。
       React.useEffect(() => {
@@ -167,14 +194,14 @@ window.__ModuleLoader__.load({
         const controller = begin()
         setBusy(true)
         setError(null)
-        fetch(routeUrl(STATE_PATH), {
+        const request = fetchWithTimeout(routeUrl(STATE_PATH), {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { accept: 'application/json', 'content-type': 'application/json' },
           body: JSON.stringify({ sessionId, enabled: next }),
-          ...(controller ? { signal: controller.signal } : {}),
-        }).then(async (response) => {
+        }, controller)
+        request.promise.then(async (response) => {
           let data = null
           try {
             data = await response.json()
@@ -197,9 +224,10 @@ window.__ModuleLoader__.load({
           if (!isCurrent(controller)) return
           setError((failure && failure.message) || 'request failed')
         }).finally(() => {
+          request.done()
           if (isCurrent(controller)) setBusy(false)
         })
-      }, [busy, loaded, error, enabled, sessionId, refresh, begin, isCurrent])
+      }, [busy, loaded, error, enabled, sessionId, refresh, begin, isCurrent, fetchWithTimeout])
 
       if (sessionId === '' || !visible) return null
       const stateTitle = enabled ? t('titleOn') : t('titleOff')
