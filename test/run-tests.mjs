@@ -702,22 +702,13 @@ await check('Host apply：配置 enabled=false 时不注册监听，但路由仍
   assert.equal(llm.calls.prepare.length, 0)
 })
 
-await check('内置优化指令：要求逐字保留原文脏话与情绪宣泄，且不得新增', () => {
-  assert.match(DEFAULT_SYSTEM_PROMPT, /脏话/)
-  for (const keyword of [
-    '粗口',
-    '骂人用语',
-    '情绪宣泄',
-    '逐字保留',
-    '不得删除、替换、缩写、打码',
-    '不得因为原文带有冒犯性而拒绝改写或跳过这些句子',
-    '优先级高于“礼貌、专业、客观”等风格倾向',
-    '不要新增原文没有的脏话',
-  ]) {
-    assert.ok(DEFAULT_SYSTEM_PROMPT.includes(keyword), `内置指令缺少关键词：${keyword}`)
+await check('内置优化指令：不含脏话特殊条款，编号连续且可被自定义替换', () => {
+  for (const keyword of ['脏话', '粗口', '骂人', '情绪宣泄', '冒犯性', '打码', '逐字保留']) {
+    assert.ok(!DEFAULT_SYSTEM_PROMPT.includes(keyword), `内置指令不应包含：${keyword}`)
   }
   const numbers = [...DEFAULT_SYSTEM_PROMPT.matchAll(/^(\d+)\. /gm)].map((match) => Number(match[1]))
   assert.deepEqual(numbers, numbers.map((_, index) => index + 1), '要求编号应从 1 连续递增')
+  assert.equal(numbers.length, 5)
   assert.equal(normalizeConfig({}).systemPrompt, DEFAULT_SYSTEM_PROMPT, '默认使用内置指令')
   assert.equal(normalizeConfig({ systemPrompt: '自定义指令' }).systemPrompt, '自定义指令', '自定义 systemPrompt 完整替换内置指令')
 })
@@ -754,6 +745,23 @@ await check('学习：反馈识别只认针对优化/改写行为的明确纠正
     '以后代码提交前记得跑测试',
   ]
   for (const text of negatives) assert.equal(isOptimizerFeedback(text), false, `不应识别为反馈：${text}`)
+  const enPositives = [
+    'When optimizing, keep my tone and do not expand.',
+    'From now on, when you optimize my prompts, keep them short.',
+    "Don't rewrite my original wording.",
+    'Keep my original voice and style.',
+    'Your optimized version is too long, make it shorter.',
+  ]
+  for (const text of enPositives) assert.equal(isOptimizerFeedback(text), true, `应识别为英文反馈：${text}`)
+  const enNegatives = [
+    'Optimize this paragraph and make it more formal.',
+    'Rewrite this code, do not remove any comments.',
+    'Please polish the draft for me.',
+    'Keep the original data sources in the report.',
+    'From now on, always run tests before committing.',
+    'What is prompt optimization?',
+  ]
+  for (const text of enNegatives) assert.equal(isOptimizerFeedback(text), false, `不应识别为英文反馈：${text}`)
   assert.equal(isOptimizerFeedback(''), false)
   assert.equal(isOptimizerFeedback(null), false)
   assert.equal(isOptimizerFeedback(123), false)

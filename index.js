@@ -74,8 +74,8 @@ export function apply(ctx, rawConfig = {}) {
     if (!toggles.isEnabled(sessionId)) return decision
 
     try {
-      // 零操作自学习：先看这一步的用户文本是不是对上一次优化行为的明确纠正（例如「优化提示词时
-      // 不要删除我话里的脏话」「以后优化时保留我的语气，别扩写」）。是则记录到本地偏好文件；
+          // 零操作自学习：先看这一步的用户文本是不是对上一次优化行为的明确纠正（例如「以后优化时
+          // 保留我的语气，别扩写」「别改我的原话」）。是则记录到本地偏好文件；
       // 偏好只在本机保存用户的纠正原句，随后作为 system 指令的附加段落随优化请求发送，不增加额外调用。
       let effectiveConfig = config
       if (learning) {
