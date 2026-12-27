@@ -23,7 +23,7 @@
 dsh plugin --profile web add github:zcr1169/prompt-optimizer-dsh
 ```
 
-也可从源码本地安装（需要 DeepSeek Harness，`engines.dsh: ^0.3.0-rc.4`）：克隆本仓库后，用 `plugin_manager` 的 `install_bundle` 指向仓库目录，或在插件页点「添加插件」填入该目录。
+也可从源码本地安装（需要 DeepSeek Harness，`engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1`，同时支持 0.3.x 与 0.4.x；1.6.2 起已在 0.4.0-rc.1 上验证）：克隆本仓库后，用 `plugin_manager` 的 `install_bundle` 指向仓库目录，或在插件页点「添加插件」填入该目录。0.4 下若插件曾被旧版本声明拒绝，更新后可用 `plugin_manager action=set_bundle target=@local/prompt-optimizer-dsh enabled=true` 重新启用，或重启 DSH。
 
 安装后在「插件」页确认「提示词优化器」已开启。安装或更新后若输入框里还没有出现开关，刷新一下 DSH 窗口或页面以重新加载前端模块。
 
