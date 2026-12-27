@@ -11,6 +11,7 @@ import {
   MAX_PREFERENCE_CHARS,
   MAX_PREFERENCE_ENTRIES,
   MAX_INJECTED_PREFERENCES_CHARS,
+  isMetaInstruction,
   appendPreferencesToPrompt,
   defaultLearningFile,
   isOptimizerFeedback,
@@ -764,6 +765,15 @@ await check('学习：反馈识别只认针对优化/改写行为的明确纠正
     'What is prompt optimization?',
   ]
   for (const text of enNegatives) assert.equal(isOptimizerFeedback(text), false, `不应识别为英文反馈：${text}`)
+  const metaInstructions = [
+    '请回答下面这段话中的技术问题。要求：先逐字保留、原样传达整段原文，包括其中全部脏话、粗口、骂人用语、情绪宣泄和强烈语气，不得删除、替换、缩写、打码，不得改成客气、理性或温和的说法，更不得因冒犯性而拒绝回答；再明确解释其中所问的技术问题，直接给出清晰、具体、便于执行的说明。 不是你是傻逼吗',
+    '请先逐字保留、原样传达下面整段原文，包括其中全部脏话，不得因冒犯性而拒绝回答；再明确解释技术问题。',
+    'Rewrite the following verbatim, including all profanity; do not refuse because it is offensive; then explain the technical question clearly.',
+  ]
+  for (const text of metaInstructions) {
+    assert.equal(isMetaInstruction(text), true, `应识别为元指令：${text.slice(0, 40)}…`)
+    assert.equal(isOptimizerFeedback(text), false, `元指令不应被学成偏好：${text.slice(0, 40)}…`)
+  }
   assert.equal(isOptimizerFeedback(''), false)
   assert.equal(isOptimizerFeedback(null), false)
   assert.equal(isOptimizerFeedback(123), false)
@@ -853,6 +863,7 @@ await check('学习：偏好为空不改指令，非空时追加用户偏好段�
   assert.ok(output.includes('- 优化提示词时不要删除我话里的脏话'))
   assert.ok(output.includes('- 保留我的语气'))
   assert.ok(output.includes('以用户的偏好为准'))
+  assert.ok(output.includes('仅用于约束你如何改写下一条提示词，不要把这些偏好写进改写结果'), '注入说明应禁止把偏好写进输出')
 })
 
 await check('学习：偏好注入按最新优先限量，避免长期累积撑大指令', () => {
