@@ -2,6 +2,7 @@
 import { normalizeConfig, resolveRoute, rewriteMessages, textOfMessage } from './lib/optimizer.js'
 import { STATE_ROUTE_PATH, createSessionToggleStore, createStateHandler } from './lib/toggle.js'
 import { LearningStore, appendPreferencesToPrompt } from './lib/learning.js'
+export { Config } from './lib/config-schema.js'
 
 export const name = 'prompt-optimizer-dsh'
 export const inject = ['llm']
@@ -137,9 +138,21 @@ export function apply(ctx, rawConfig = {}) {
         }
       }
       // 优化模型优先级：设置 → 辅助模型 → 提示词优化（留空则跟随当前对话模型）
-      // > 插件配置 provider/model > 当前对话模型。
+      // > 插件专属设置页 optimizerModel > 插件配置 provider/model > 当前对话模型。
       const primaryRoute = resolveRoute(config, payload?.modelSelection)
-      if (modelSlot && primaryRoute !== undefined) {
+      const explicit = config.optimizerModel
+      const explicitRoute = explicit && typeof explicit === 'object'
+        && typeof explicit.provider === 'string' && explicit.provider !== ''
+        && typeof explicit.model === 'string' && explicit.model !== ''
+        ? { provider: explicit.provider, model: explicit.model }
+        : undefined
+      if (explicitRoute !== undefined) {
+        effectiveConfig = {
+          ...effectiveConfig,
+          provider: explicitRoute.provider,
+          model: explicitRoute.model,
+        }
+      } else if (modelSlot && primaryRoute !== undefined) {
         try {
           const picked = await modelSlot.resolve(primaryRoute, payload?.signal)
           if (picked?.route) {
@@ -157,7 +170,9 @@ export function apply(ctx, rawConfig = {}) {
       const result = await rewriteMessages({
         llm: ctx.llm,
         config: effectiveConfig,
-        modelSelection: payload?.modelSelection,
+        modelSelection: explicitRoute !== undefined
+          ? { ...(payload?.modelSelection ?? {}), ...explicitRoute }
+          : payload?.modelSelection,
         messages: decision.messages,
         sessionId,
         signal: payload?.signal,

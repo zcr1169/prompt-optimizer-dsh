@@ -35,6 +35,26 @@ dsh plugin --profile web add github:zcr1169/prompt-optimizer-dsh
 
 关闭插件页的「提示词优化器」开关最省事；或在配置里把 `enabled` 设为 `false` 并重载或重新组合插件。停用后 Host 不再优化消息，输入框里的开关也会隐藏。
 
+## 插件专属设置页
+
+本插件在 DSH 的设置里生成了自己的专属设置页（由 `index.js` 导出的 `Config` schema 自动投影），可在「设置 → 插件设置 / 插件配置」里找到「提示词优化器 / prompt-optimizer-dsh」一栏直接编辑。所有字段都是即时生效的，保存后无需重载插件：
+
+| 设置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | 布尔 | `true` | 是否启用提示词优化（与插件页总开关一致）。 |
+| `provider` | 文本 | 空 | 固定优化模型的提供方路由；必须与 `model` 同时填写。 |
+| `model` | 文本 | 空 | 固定优化模型 id；与 `provider` 都留空时跟随当前对话模型。 |
+| `reasoningEffort` | 文本 | 空 | 优化模型显式使用的推理强度 id；留空自动选最低档。 |
+| `systemPrompt` | 文本 | 内置指令 | 完整替换内置的提示词优化指令。 |
+| `maxOutputTokens` | 数字 | `2048` | 优化调用输出 token 上限。 |
+| `timeoutMs` | 数字 | `45000` | 单次优化调用超时（毫秒）。 |
+| `minChars` | 数字 | `1` | 短于该长度不优化。 |
+| `maxChars` | 数字 | `24000` | 长于该长度不优化。 |
+| `appendOriginal` | 布尔 | `false` | 在优化稿末尾附原文供对照。 |
+| `learning` | 布尔 | `true` | 是否启用零操作自学习。 |
+
+优化模型的优先级：辅助模型设置行（若显式选择）> 专属设置页里的 `provider` + `model` > 当前对话模型；全部留空时跟随当前对话模型。
+
 ## 选择优化使用的模型
 
 插件在 DSH 的「**设置 → 辅助模型 → 提示词优化**」里注册了一个独立的模型选择项，与「会话标题」「自动审查」等辅助任务同处一页，通过 DSH 自带的辅助模型设置行 `auxiliary-model-prompt-optimizer` 实现，不需要手写 YAML 配置。
@@ -129,13 +149,13 @@ config:
 
 ## 开发与验证
 
-离线回归测试（34 项，使用 mock LLM，不访问网络）：
+离线回归测试（35 项，使用 mock LLM，不访问网络）：
 
 ```bash
 node ./test/run-tests.mjs
 ```
 
-覆盖配置校验、消息筛选、文本块合并、输出清理、流式文本收集、路由选择、超时/取消/失败回退、`agent/pre-step` 改写，以及开关存储与 HTTP 路由、自学习（中英文反馈识别、偏好存储与注入上限、Host 集成）、辅助模型设置（任务注册、留空跟随当前模型、指定模型与推理强度、无服务回退）等；自学习测试用临时 `DSH_HOME` 并在结束时清理。另用隔离的临时 DSH 运行时配合本地 mock 模型做过端到端验证：优化请求先发出、主模型收到优化稿、会话日志落盘符合预期、截断或空白结果回退原文。真实界面截图（`assets/screenshot-1.png`、`assets/screenshot-2.png`）已人工核对，由 `screenshots.json` 声明供市场采集。
+覆盖配置校验、消息筛选、文本块合并、输出清理、流式文本收集、路由选择、超时/取消/失败回退、`agent/pre-step` 改写，以及开关存储与 HTTP 路由、自学习（中英文反馈识别、偏好存储与注入上限、Host 集成）、辅助模型设置（任务注册、留空跟随当前模型、指定模型与推理强度、无服务回退）、插件专属设置页（Config schema、volatile 字段、live ref 解包、显式模型覆盖）等；自学习测试用临时 `DSH_HOME` 并在结束时清理。另用隔离的临时 DSH 运行时配合本地 mock 模型做过端到端验证：优化请求先发出、主模型收到优化稿、会话日志落盘符合预期、截断或空白结果回退原文。真实界面截图（`assets/screenshot-1.png`、`assets/screenshot-2.png`）已人工核对，由 `screenshots.json` 声明供市场采集。
 
 文件结构：
 
@@ -145,6 +165,7 @@ node ./test/run-tests.mjs
 | `lib/optimizer.js` | 配置归一化、消息筛选与改写、流式文本收集、模型调用与错误回退 |
 | `lib/toggle.js` | 按会话开关的内存存储与 `/api/prompt-optimizer/state` 路由处理 |
 | `lib/learning.js` | 反馈识别、本地偏好存储与指令追加 |
+| `lib/config-schema.js` | 插件专属设置页的 native Config schema（全部字段即时生效） |
 | `client.js` | Client 模块，在 `conversation.input.right` 注册圆形开关与中英文文案 |
 | `test/run-tests.mjs` | 离线回归测试 |
 | `cordis.patch.yml` | bundle 安装补丁 |

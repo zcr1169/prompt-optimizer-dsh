@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { apply } from '../index.js'
+import { Config, apply } from '../index.js'
 import { AUXILIARY_SETTINGS_NS, AUXILIARY_TASK_ID } from '../index.js'
 import {
   FEEDBACK_WINDOW_MS,
@@ -1158,6 +1158,57 @@ await check('辅助模型设置：注册「提示词优化」任务，留空跟�
     else process.env.DSH_HOME = previousHome
     fs.rmSync(tempHome, { recursive: true, force: true })
   }
+})
+
+await check('插件专属设置页：Config schema、volatile 字段与 live ref 解包', async () => {
+  assert.equal(Config[Symbol.for('schemastery')], true)
+  assert.equal(Config.type, 'object')
+  assert.equal(Config.meta.volatile, false)
+  assert.equal(typeof Config['~standard'].validate, 'function')
+  assert.deepEqual(Config['~standard'].validate(undefined), { value: {} })
+  const keys = Object.keys(Config.dict)
+  assert.equal(keys.length, 11)
+  for (const key of keys) {
+    assert.equal(Config.dict[key].meta.volatile, true, `${key} 应可即时编辑`)
+    assert.equal(typeof Config.dict[key].toJSON, 'function')
+    assert.equal(Config.dict[key].toJSON()['x-cordis'].volatile, true)
+  }
+  const json = Config.toJSON()
+  assert.equal(json.type, 'object')
+  assert.equal(Object.keys(json.properties).length, 11)
+
+  // volatile live ref 解包
+  const live = normalizeConfig({
+    enabled: { get: () => true },
+    timeoutMs: { get: () => 12345 },
+    provider: { get: () => 'live-provider' },
+    model: { get: () => 'live-model' },
+    learning: { get: () => false },
+  })
+  assert.equal(live.enabled, true)
+  assert.equal(live.timeoutMs, 12345)
+  assert.equal(live.provider, 'live-provider')
+  assert.equal(live.model, 'live-model')
+  assert.equal(live.learning, false)
+
+  // 显式 optimizerModel 覆盖当前会话模型
+  const llm = createMockLlm(() => textChunks('优化后的文本'))
+  let handler
+  apply({
+    llm,
+    logger: createLogger(),
+    get() { return undefined },
+    on(event, fn) { if (event === 'agent/pre-step') handler = fn; return () => {} },
+  }, { optimizerModel: { provider: 'explicit-provider', model: 'explicit-model' } })
+  const decision = { kind: 'enter', messages: [textMessage('帮我写点东西', 'm-explicit-1')] }
+  await handler({
+    agent: { id: 'session-explicit' },
+    messages: decision.messages,
+    signal: new AbortController().signal,
+    modelSelection: { provider: 'current-provider', model: 'current-model' },
+  }, async () => decision)
+  assert.equal(llm.calls.prepare[0].config.provider, 'explicit-provider')
+  assert.equal(llm.calls.prepare[0].config.model, 'explicit-model')
 })
 
 console.log(`\n全部 ${passed} 项测试通过`)
