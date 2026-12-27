@@ -998,4 +998,72 @@ await check('Host apply 自学习：learning=false 时不学习、不注入已�
   }
 })
 
+await check('DSH 0.4 契约：agent.id 作为 sessionId 时开关、路由与自学习仍按会话工作', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'po-learning-test-'))
+  const previousHome = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = dir
+    const seenSystems = []
+    const llm = createMockLlm((options) => {
+      seenSystems.push(options.system)
+      return textChunks('优化后的文本')
+    })
+    const routes = []
+    let handler
+    apply({
+      llm,
+      logger: createLogger(),
+      inject(deps, callback) {
+        if (deps.includes('webServer')) {
+          callback({ effect(fn) { return fn() }, webServer: { register(route) { routes.push(route); return () => {} } } })
+        }
+      },
+      on(event, fn) { if (event === 'agent/pre-step') handler = fn; return () => {} },
+    }, {})
+    const route = routes[0].handler
+    const call = async (text, id) => {
+      const decision = { kind: 'enter', messages: [textMessage(text, id)] }
+      return handler({
+        agent: { id: 'session-04-agent-id' },
+        messages: decision.messages,
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+      }, async () => decision)
+    }
+    const first = await call('帮我写个说明', 'm-04-1')
+    assert.equal(first.messages[0].content[0].text, '优化后的文本')
+    assert.equal(llm.calls.prepare.length, 1)
+
+    // 通过路由按 agent.id 关闭该会话，pre-step 应直接跳过优化
+    let response = await callRoute(route, { method: 'POST', body: JSON.stringify({ sessionId: 'session-04-agent-id', enabled: false }) })
+    assert.equal(response.status, 200)
+    assert.equal(response.json.enabled, false)
+    const blockedDecision = { kind: 'enter', messages: [textMessage('不该被优化', 'm-04-2')] }
+    const blocked = await handler({
+      agent: { id: 'session-04-agent-id' },
+      messages: blockedDecision.messages,
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+    }, async () => blockedDecision)
+    assert.equal(blocked, blockedDecision)
+    assert.equal(llm.calls.prepare.length, 1)
+
+    // 重新开启后，纠正句应被学习并注入后续优化
+    response = await callRoute(route, { method: 'POST', body: JSON.stringify({ sessionId: 'session-04-agent-id', enabled: true }) })
+    assert.equal(response.json.enabled, true)
+    const feedback = '以后优化的时候保留我的语气，别扩写'
+    await call(feedback, 'm-04-3')
+    assert.equal(llm.calls.prepare.length, 2)
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'prompt-optimizer', 'learning.json'), 'utf8'))
+    assert.deepEqual(saved.preferences.map(item => item.text), [feedback])
+    await call('再写一段', 'm-04-4')
+    assert.equal(llm.calls.prepare.length, 3)
+    assert.ok(seenSystems[2].includes(`- ${feedback}`))
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 console.log(`\n全部 ${passed} 项测试通过`)

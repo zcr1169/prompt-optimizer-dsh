@@ -47,7 +47,7 @@ export function apply(ctx, rawConfig = {}) {
   const config = normalizeConfig(rawConfig)
   const toggles = createSessionToggleStore()
 
-  // 输入栏下方开关的读写接口。即使配置停用也提供，让 Client 能得知并隐藏开关。
+    // 输入框开关的读写接口。即使配置停用也提供，让 Client 能得知并隐藏开关。
   if (typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], (webCtx) => {
       webCtx.effect(
@@ -69,8 +69,10 @@ export function apply(ctx, rawConfig = {}) {
     if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
     if (decision.messages.length === 0) return decision
     if (payload?.signal?.aborted) return decision
-    // 用户在当前会话把输入栏下方的开关关掉时，不做任何优化调用，原样交给主模型。
-    const sessionId = payload?.agent?.session?.id
+    // 用户在当前会话把输入框里的开关关掉时，不做任何优化调用，原样交给主模型。
+    // 0.4.0 的公开契约只声明 agent.id（SessionId）；运行时仍保留 agent.session.id，
+    // 两种形状都兼容，避免未来版本移除 session 后按会话开关与自学习失效。
+    const sessionId = payload?.agent?.session?.id ?? payload?.agent?.id
     if (!toggles.isEnabled(sessionId)) return decision
 
     try {

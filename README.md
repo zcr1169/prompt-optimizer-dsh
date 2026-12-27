@@ -116,7 +116,7 @@ config:
 
 ## 开发与验证
 
-离线回归测试（32 项，使用 mock LLM，不访问网络）：
+离线回归测试（33 项，使用 mock LLM，不访问网络）：
 
 ```bash
 node ./test/run-tests.mjs
