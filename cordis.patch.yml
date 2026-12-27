@@ -2,3 +2,6 @@
     - id: prompt-optimizer-dsh
       name: '@local/prompt-optimizer-dsh'
       config: {}
+    - id: auxiliary-model-prompt-optimizer
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
+      config: {}

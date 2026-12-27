@@ -1,11 +1,50 @@
 // DSH Host 插件入口：在用户消息进入主模型之前，先让模型把它优化一遍。
-import { normalizeConfig, rewriteMessages } from './lib/optimizer.js'
-import { textOfMessage } from './lib/optimizer.js'
+import { normalizeConfig, resolveRoute, rewriteMessages, textOfMessage } from './lib/optimizer.js'
 import { STATE_ROUTE_PATH, createSessionToggleStore, createStateHandler } from './lib/toggle.js'
 import { LearningStore, appendPreferencesToPrompt } from './lib/learning.js'
 
 export const name = 'prompt-optimizer-dsh'
 export const inject = ['llm']
+
+export const AUXILIARY_TASK_ID = 'prompt-optimizer'
+export const AUXILIARY_SETTINGS_NS = `auxiliary-model-${AUXILIARY_TASK_ID}`
+
+/**
+ * 接入 DSH 0.4 的「辅助模型」设置入口：在「设置 → 辅助模型 → 提示词优化」里
+ * 让用户选择优化专用模型（留空或选「当前对话模型」时跟随当前对话的模型）。
+ * 没有 auxiliaryModel 服务时返回 null，沿用 config.provider/model 或会话模型。
+ */
+function bindOptimizerModelSlot(ctx, logger) {
+  if (typeof ctx.get !== 'function' || typeof ctx.inject !== 'function') return null
+  const initial = ctx.get('auxiliaryModel')
+  if (!initial || typeof initial.register !== 'function' || typeof initial.select !== 'function') return null
+
+  const descriptor = {
+    id: AUXILIARY_TASK_ID,
+    settingsNs: AUXILIARY_SETTINGS_NS,
+    defaultModel: 'primary',
+    defaultEffort: 'inherit',
+    label: { en: 'Prompt optimizer', zh: '提示词优化' },
+  }
+  const entryId = typeof ctx.fiber?.entry?.options?.id === 'string' ? ctx.fiber.entry.options.id : ''
+  if (entryId !== '') descriptor.rowId = entryId
+  try {
+    if (typeof initial.checkDeclaration === 'function') initial.checkDeclaration(descriptor)
+  } catch (error) {
+    logger.warn(`辅助模型任务声明冲突，将按原模型路由优化：${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+  ctx.inject(['auxiliaryModel'], (child) => {
+    child.effect(() => child.auxiliaryModel.register(descriptor))
+  })
+  return {
+    async resolve(primary, signal) {
+      const active = ctx.get('auxiliaryModel')
+      if (!active || typeof active.select !== 'function') return null
+      return active.select(descriptor, (message) => logger.warn(message), primary, signal)
+    },
+  }
+}
 
 /** 安全日志：优先用 Cordis 注入的 logger，任何日志失败都不影响主流程。 */
 function createLogger(ctx) {
@@ -47,7 +86,7 @@ export function apply(ctx, rawConfig = {}) {
   const config = normalizeConfig(rawConfig)
   const toggles = createSessionToggleStore()
 
-    // 输入框开关的读写接口。即使配置停用也提供，让 Client 能得知并隐藏开关。
+  // 输入框开关的读写接口。即使配置停用也提供，让 Client 能得知并隐藏开关。
   if (typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], (webCtx) => {
       webCtx.effect(
@@ -63,6 +102,7 @@ export function apply(ctx, rawConfig = {}) {
   if (!config.enabled) return
   const logger = createLogger(ctx)
   const learning = createLearning(config, logger)
+  const modelSlot = bindOptimizerModelSlot(ctx, logger)
 
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
@@ -76,8 +116,8 @@ export function apply(ctx, rawConfig = {}) {
     if (!toggles.isEnabled(sessionId)) return decision
 
     try {
-          // 零操作自学习：先看这一步的用户文本是不是对上一次优化行为的明确纠正（例如「以后优化时
-          // 保留我的语气，别扩写」「别改我的原话」）。是则记录到本地偏好文件；
+      // 零操作自学习：先看这一步的用户文本是不是对上一次优化行为的明确纠正（例如「以后优化时
+      // 保留我的语气，别扩写」「别改我的原话」）。是则记录到本地偏好文件；
       // 偏好只在本机保存用户的纠正原句，随后作为 system 指令的附加段落随优化请求发送，不增加额外调用。
       let effectiveConfig = config
       if (learning) {
@@ -94,6 +134,24 @@ export function apply(ctx, rawConfig = {}) {
           if (systemPrompt !== config.systemPrompt) effectiveConfig = { ...config, systemPrompt }
         } catch (error) {
           logger.warn(`自动学习读写失败，本次按原指令优化：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      // 优化模型优先级：设置 → 辅助模型 → 提示词优化（留空则跟随当前对话模型）
+      // > 插件配置 provider/model > 当前对话模型。
+      const primaryRoute = resolveRoute(config, payload?.modelSelection)
+      if (modelSlot && primaryRoute !== undefined) {
+        try {
+          const picked = await modelSlot.resolve(primaryRoute, payload?.signal)
+          if (picked?.route) {
+            effectiveConfig = {
+              ...effectiveConfig,
+              provider: picked.route.provider,
+              model: picked.route.model,
+              ...(picked.requestedEffort === undefined ? {} : { reasoningEffort: picked.requestedEffort }),
+            }
+          }
+        } catch (error) {
+          logger.warn(`读取优化模型设置失败，已沿用当前模型路由：${error instanceof Error ? error.message : String(error)}`)
         }
       }
       const result = await rewriteMessages({

@@ -1,6 +1,6 @@
 # 提示词优化器（DSH 插件）
 
-在每条用户消息进入主模型之前，先用一次独立的模型调用把它改写得更清晰、具体，再把优化稿交给主模型继续对话。开箱即用，不需要配置模型路由；输入框工具行里有一个按会话生效的「优化提示词」开关，也会从你在对话里的明确纠正中自动学习改写偏好。
+在每条用户消息进入主模型之前，先用一次独立的模型调用把它改写得更清晰、具体，再把优化稿交给主模型继续对话。开箱即用，默认跟随当前对话所使用的模型；也可以在「设置 → 辅助模型 → 提示词优化」里单独指定优化模型。输入框工具行里有一个按会话生效的「优化提示词」开关，还会从你在对话里的明确纠正中自动学习改写偏好。
 
 ## 它做什么
 
@@ -23,7 +23,7 @@
 dsh plugin --profile web add github:zcr1169/prompt-optimizer-dsh
 ```
 
-也可从源码本地安装（需要 DeepSeek Harness，`engines.dsh: ^0.3.0-rc.4 || ^0.4.0-rc.1`，同时支持 0.3.x 与 0.4.x；1.6.2 起已在 0.4.0-rc.1 上验证）：克隆本仓库后，用 `plugin_manager` 的 `install_bundle` 指向仓库目录，或在插件页点「添加插件」填入该目录。0.4 下若插件曾被旧版本声明拒绝，更新后可用 `plugin_manager action=set_bundle target=@local/prompt-optimizer-dsh enabled=true` 重新启用，或重启 DSH。
+也可从源码本地安装（需要 DeepSeek Harness `0.4.0-rc.1` 及以上，见 `engines.dsh: ^0.4.0-rc.1`；1.6.x 可用于 0.3.x）：克隆本仓库后，用 `plugin_manager` 的 `install_bundle` 指向仓库目录，或在插件页点「添加插件」填入该目录。若插件曾被旧版本声明拒绝，更新后可用 `plugin_manager action=set_bundle target=@local/prompt-optimizer-dsh enabled=true` 重新启用，或重启 DSH。
 
 安装后在「插件」页确认「提示词优化器」已开启。安装或更新后若输入框里还没有出现开关，刷新一下 DSH 窗口或页面以重新加载前端模块。
 
@@ -34,6 +34,19 @@ dsh plugin --profile web add github:zcr1169/prompt-optimizer-dsh
 ### 停用
 
 关闭插件页的「提示词优化器」开关最省事；或在配置里把 `enabled` 设为 `false` 并重载或重新组合插件。停用后 Host 不再优化消息，输入框里的开关也会隐藏。
+
+## 选择优化使用的模型
+
+插件在 DSH 的「**设置 → 辅助模型 → 提示词优化**」里注册了一个独立的模型选择项，与「会话标题」「自动审查」等辅助任务同处一页，通过 DSH 自带的辅助模型设置行 `auxiliary-model-prompt-optimizer` 实现，不需要手写 YAML 配置。
+
+- **留空 / 默认行为**：该设置项留空，或选择「当前对话模型 / primary」时，优化调用使用**当前对话正在使用的模型**（包括你在输入框里临时切换的模型）；如果下面配置表里的 `provider` + `model` 有值，则先使用那对独立路由。
+- **可选值**：
+  - `primary`（默认）：跟随当前对话模型；
+  - 指定 `provider` + `model`：所有会话的优化都固定走这个模型，主模型不受影响；
+  - `auxiliary`：使用 DSH「辅助模型」全局设置里的自动/辅助模型；
+  - 也可同时指定推理强度（`reasoningEffort`），留空时沿用优化调用的默认策略（自动选该模型支持的最低档）。
+- **优先级**：设置项显式选择的模型 > 插件配置里的 `provider` + `model` > 当前对话模型。设置项的改动即时生效，不必重载插件。
+- **兼容写法**：没有辅助模型设置服务的宿主，仍可在插件行 `config` 下成对填写 `provider` 与 `model` 来固定优化模型（见下表）；两者都留空时跟随当前对话模型。
 
 ## 输入栏里的「优化提示词」开关
 
@@ -55,7 +68,7 @@ dsh plugin --profile web add github:zcr1169/prompt-optimizer-dsh
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `enabled` | boolean | `true` | 是否启用提示词优化；为 `false` 时不注册监听。在插件激活时读取，改后需重载或重新组合该插件。 |
-| `provider` | string | 空 | 可选的独立优化模型提供方路由；必须与 `model` 同时填写或同时留空。只填一个会在加载配置时直接报错，导致插件加载失败（不会回退为不优化）。 |
+| `provider` | string | 空 | 可选的独立优化模型提供方路由；必须与 `model` 同时填写或同时留空。只填一个会在加载配置时直接报错，导致插件加载失败（不会回退为不优化）。若已在「设置 → 辅助模型 → 提示词优化」里选了模型，以设置项为准。 |
 | `model` | string | 空 | 可选的独立优化模型 id；规则同上。两者都留空时跟随当前步骤捕获的会话模型路由。 |
 | `reasoningEffort` | string | 空 | 优化模型显式使用的推理强度 id；留空时自动选择该模型支持的最低档（模型不支持推理强度时沿用路由默认）。 |
 | `systemPrompt` | string | 内置指令 | 完整替换内置的提示词优化指令；留空或全空白时使用内置指令。自定义指令会整体替换内置指令。 |
@@ -116,13 +129,13 @@ config:
 
 ## 开发与验证
 
-离线回归测试（33 项，使用 mock LLM，不访问网络）：
+离线回归测试（34 项，使用 mock LLM，不访问网络）：
 
 ```bash
 node ./test/run-tests.mjs
 ```
 
-覆盖配置校验、消息筛选、文本块合并、输出清理、流式文本收集、路由选择、超时/取消/失败回退、`agent/pre-step` 改写，以及开关存储与 HTTP 路由、自学习（中英文反馈识别、偏好存储与注入上限、Host 集成）等；自学习测试用临时 `DSH_HOME` 并在结束时清理。另用隔离的临时 DSH 运行时配合本地 mock 模型做过端到端验证：优化请求先发出、主模型收到优化稿、会话日志落盘符合预期、截断或空白结果回退原文。真实界面截图（`assets/screenshot-1.png`、`assets/screenshot-2.png`）已人工核对，由 `screenshots.json` 声明供市场采集。
+覆盖配置校验、消息筛选、文本块合并、输出清理、流式文本收集、路由选择、超时/取消/失败回退、`agent/pre-step` 改写，以及开关存储与 HTTP 路由、自学习（中英文反馈识别、偏好存储与注入上限、Host 集成）、辅助模型设置（任务注册、留空跟随当前模型、指定模型与推理强度、无服务回退）等；自学习测试用临时 `DSH_HOME` 并在结束时清理。另用隔离的临时 DSH 运行时配合本地 mock 模型做过端到端验证：优化请求先发出、主模型收到优化稿、会话日志落盘符合预期、截断或空白结果回退原文。真实界面截图（`assets/screenshot-1.png`、`assets/screenshot-2.png`）已人工核对，由 `screenshots.json` 声明供市场采集。
 
 文件结构：
 
@@ -135,6 +148,7 @@ node ./test/run-tests.mjs
 | `client.js` | Client 模块，在 `conversation.input.right` 注册圆形开关与中英文文案 |
 | `test/run-tests.mjs` | 离线回归测试 |
 | `cordis.patch.yml` | bundle 安装补丁 |
+| `cordis.patch.yml` 的 `auxiliary-model-prompt-optimizer` 行 | 在「设置 → 辅助模型」中注册「提示词优化」模型选择项 |
 | `screenshots.json`、`assets/` | 市场展示截图与 180px 商店图标 |
 
 项目地址：[GitHub 仓库](https://github.com/zcr1169/prompt-optimizer-dsh) · [插件市场详情页](https://awesome-dsh-plugin.com/p/zcr1169/prompt-optimizer-dsh/)

@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { apply } from '../index.js'
+import { AUXILIARY_SETTINGS_NS, AUXILIARY_TASK_ID } from '../index.js'
 import {
   FEEDBACK_WINDOW_MS,
   LearningStore,
@@ -1074,6 +1075,88 @@ await check('DSH 0.4 契约：agent.id 作为 sessionId 时开关、路由与自
     if (previousHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previousHome
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('辅助模型设置：注册「提示词优化」任务，留空跟随当前模型，指定模型时生效', async () => {
+  const descriptors = []
+  let preference = undefined
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'po-learning-test-'))
+  const previousHome = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = tempHome
+    const service = {
+      checkDeclaration(d) { descriptors.push(d) },
+      register(d) { descriptors.push(d) },
+      select(d, warn, primary) {
+        if (preference === undefined || preference === 'primary') return { route: primary }
+        if (preference === 'auxiliary') return { route: { provider: 'aux-provider', model: 'aux-model' } }
+        return { route: preference.model, requestedEffort: preference.reasoningEffort }
+      },
+    }
+    const llm = createMockLlm(() => textChunks('优化后的文本'))
+    let handler
+    apply({
+      llm,
+      logger: createLogger(),
+      get(key) { return key === 'auxiliaryModel' ? service : undefined },
+      inject(deps, callback) {
+        if (deps.includes('auxiliaryModel')) callback({ effect(fn) { return fn() }, auxiliaryModel: service })
+      },
+      on(event, fn) { if (event === 'agent/pre-step') handler = fn; return () => {} },
+    }, {})
+    assert.equal(descriptors.length, 2)
+    assert.equal(descriptors[0].id, AUXILIARY_TASK_ID)
+    assert.equal(descriptors[0].settingsNs, AUXILIARY_SETTINGS_NS)
+    assert.equal(descriptors[0].defaultModel, 'primary')
+    assert.equal(descriptors[0].label.zh, '提示词优化')
+
+    const call = async (text, id) => {
+      const decision = { kind: 'enter', messages: [textMessage(text, id)] }
+      return handler({
+        agent: { id: 'session-model-setting' },
+        messages: decision.messages,
+        signal: new AbortController().signal,
+        modelSelection: { provider: 'current-provider', model: 'current-model' },
+      }, async () => decision)
+    }
+    await call('第一句', 'm-model-1')
+    assert.equal(llm.calls.prepare[0].config.provider, 'current-provider')
+    assert.equal(llm.calls.prepare[0].config.model, 'current-model')
+
+    preference = { model: { provider: 'opt-provider', model: 'opt-model' }, reasoningEffort: 'low' }
+    await call('第二句', 'm-model-2')
+    assert.equal(llm.calls.prepare[1].config.provider, 'opt-provider')
+    assert.equal(llm.calls.prepare[1].config.model, 'opt-model')
+    assert.equal(llm.calls.prepare[1].config.reasoningEffort, 'low')
+
+    preference = 'auxiliary'
+    await call('第三句', 'm-model-3')
+    assert.equal(llm.calls.prepare[2].config.provider, 'aux-provider')
+    assert.equal(llm.calls.prepare[2].config.model, 'aux-model')
+
+    // 没有 auxiliaryModel 服务时，沿用当前对话模型或 config 路由
+    let fallbackHandler
+    const llm2 = createMockLlm(() => textChunks('优化后的文本'))
+    apply({
+      llm: llm2,
+      logger: createLogger(),
+      get() { return undefined },
+      on(event, fn) { if (event === 'agent/pre-step') fallbackHandler = fn; return () => {} },
+    }, { provider: 'cfg-provider', model: 'cfg-model' })
+    const decision = { kind: 'enter', messages: [textMessage('回退句', 'm-model-4')] }
+    await fallbackHandler({
+      agent: { id: 'session-model-fallback' },
+      messages: decision.messages,
+      signal: new AbortController().signal,
+      modelSelection: { provider: 'current-provider', model: 'current-model' },
+    }, async () => decision)
+    assert.equal(llm2.calls.prepare[0].config.provider, 'cfg-provider')
+    assert.equal(llm2.calls.prepare[0].config.model, 'cfg-model')
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    fs.rmSync(tempHome, { recursive: true, force: true })
   }
 })
 
